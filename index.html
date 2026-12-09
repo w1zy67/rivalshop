@@ -602,6 +602,10 @@ const PAY={
   jar:"",    // ссылка на банку monobank, например "https://send.monobank.ua/jar/XXXXXXXX" (необязательно, из неё делается QR)
   holdMin:60 // сколько минут держим бронь
 };
+const TGBOT={
+  token:"9247496412:AAGUTVdw3zTgeb3kiRonwlEVrOj0uJ_bPxk", // токен бота из @BotFather, например "123456789:AAH..."
+  chat:""   // ваш chat id (число), куда бот будет присылать заявки
+};
 const NP_KEY=""; // ключ API Новой почты (бесплатно: Новая почта → Личный кабинет → Налаштування → Безпека → API-ключі)
 /* ================================================================================== */
 
@@ -783,8 +787,9 @@ $("go").onclick=()=>go(startCheckout);
 $("back").onclick=()=>go(()=>{show($("co"),false);openCart()});
 $("seg").addEventListener("click",e=>{const b=e.target.closest("button");if(b)mode(b.dataset.m)});
 $("form").addEventListener("change",e=>{if(e.target.name==="pay")sum()});
+function newOrderId(){let id;do{id=10000+crypto.getRandomValues(new Uint32Array(1))[0]%90000}while(orders.some(o=>o.id===id));return id}
 $("form").addEventListener("submit",e=>{e.preventDefault();if(!cart.length)return;
-  const nm=$("fnm").value.trim(),ua=!$("ua").hidden,t=total(),id=orders.reduce((m,o)=>Math.max(m,o.id),1000)+1;
+  const nm=$("fnm").value.trim(),ua=!$("ua").hidden,t=total(),id=newOrderId();
   if(ua&&NP_KEY&&!NP.ref){toast("Выберите город из списка");$("fc").focus();return}
   const o={id,ts:Date.now(),email:sess?sess.email:"",name:nm,phone:$("fp").value.trim(),intl:!ua,
     ship:ua?{c:$("fc").value.trim(),b:$("fb").value.trim()}:{co:$("ic").value.trim(),c:$("it").value.trim(),a:$("ia").value.trim()},
@@ -847,6 +852,18 @@ const stopPay=()=>{clearInterval(PAYT);clearInterval(PAYP);PAYT=PAYP=0};
 function payTick(){const o=PAYO;if(!o||o.st!=="new")return;const left=o.ts+PAY.holdMin*6e4-Date.now();
   if(left<=0){o.st="cancel";sv("rv_orders",orders);stopPay();renderPay();return}
   const el=$("ptm"),s=Math.floor(left/1000);if(el)el.textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")}
+
+/* ---------- заявка на оплату → Telegram ---------- */
+function tgNotify(o){
+  if(!TGBOT.token||!TGBOT.chat)return Promise.resolve(false);
+  const base=o.full?o.t:o.pre,k=o.amtK||base*100,rest=o.t-base;
+  const ship=o.intl?[o.ship.co,o.ship.c,o.ship.a].join(", "):"Новая почта: "+o.ship.c+", "+o.ship.b;
+  const text="💸 Заявка на подтверждение оплаты\n\nЗаказ №"+o.id+"\nКлиент: "+o.name+"\nТелефон: "+o.phone+(o.email?"\nПочта: "+o.email:"")+"\nДоставка: "+ship+"\n\n"+
+    o.l.map(x=>"• "+x.n+(x.z?", "+x.z:"")+" × "+x.q+" — "+money(x.p*x.q)).join("\n")+
+    "\n\nИскать в выписке: "+fmtA(k)+(o.full?" (полная оплата)":" (предоплата)")+"\nНазначение: Оплата за товар, замовлення №"+o.id+
+    "\nВсего по заказу: "+money(o.t)+(rest>0&&!o.full?", остаток на почте "+money(rest):"");
+  return fetch("https://api.telegram.org/bot"+TGBOT.token+"/sendMessage",{method:"POST",body:new URLSearchParams({chat_id:TGBOT.chat,text})})
+    .then(r=>r.json()).then(j=>!!(j&&j.ok)).catch(()=>false)}
 const COPYI='<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>';
 function renderPay(){const o=PAYO,b=$("payb");if(!o)return;
   const base=o.full?o.t:o.pre,rest=o.t-base,k=o.amtK||base*100,raw=(k/100).toFixed(2),purpose="Оплата за товар, замовлення №"+o.id;
@@ -876,7 +893,7 @@ $("pay").addEventListener("click",e=>{
   const c=e.target.closest("[data-cp]");if(c){const v=c.dataset.cp;(navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(()=>toast("Скопировано")).catch(()=>toast("Не удалось скопировать"));return}
   const a=e.target.closest("[data-pa]");if(!a)return;
   if(a.dataset.pa==="close"){stopPay();show($("pay"),false);return}
-  if(a.dataset.pa==="paid"&&PAYO&&PAYO.st==="new"){PAYO.claimed=true;PAYO.claimTs=Date.now();PAYO.st="chk";sv("rv_orders",orders);stopPay();renderPay();toast("Заявка отправлена администратору");$("pay").scrollTop=0}});
+  if(a.dataset.pa==="paid"&&PAYO&&PAYO.st==="new"){PAYO.claimed=true;PAYO.claimTs=Date.now();PAYO.st="chk";sv("rv_orders",orders);stopPay();renderPay();toast("Заявка отправлена администратору");$("pay").scrollTop=0;const oo=PAYO;tgNotify(oo).then(ok=>{oo.tg=ok;sv("rv_orders",orders);if(!$("adm").hidden)admDraw()})}});
 
 /* ---------- auth + cabinet ---------- */
 let cabTab="login",fails=0,lockUntil=0;
@@ -958,7 +975,7 @@ function admDraw(){const rev=orders.reduce((a,o)=>a+(o.st==="cancel"?0:o.t),0),A
     ${pend.length?`<p class="hintb" style="border-color:var(--yel)"><b>Заявок на оплату: ${pend.length}.</b> Откройте вкладку «Заявки на оплату».</p>`:""}
     <p class="hintb">Данные магазина (товары, заказы, клиенты) хранятся в браузере, в котором открыт сайт. Чтобы заказы покупателей приходили вам с их устройств, сайту нужен сервер с базой данных.</p>`}
   else if(admTab==="pay"){
-    c=`<div class="panel"><h3>Заявки на ручное подтверждение оплаты</h3>${pend.length?pend.slice().reverse().map(o=>`<div class="ord" data-oid="${o.id}"><div class="row"><b>Заказ №${o.id} · ${esc(o.name)}</b><span class="cat">заявка: ${dt(o.claimTs||o.ts)}</span></div>
+    c=`<div class="panel"><h3>Заявки на ручное подтверждение оплаты</h3>${pend.length?pend.slice().reverse().map(o=>`<div class="ord" data-oid="${o.id}"><div class="row"><b>Заказ №${o.id} · ${esc(o.name)}</b><span class="cat">заявка: ${dt(o.claimTs||o.ts)}${o.tg?" · ✓ в Telegram":" · не ушла в Telegram"}</span></div>
       <div class="od"><b>Ищите в выписке: ${fmtA(o.amtK||(o.full?o.t:o.pre)*100)}</b> · назначение «Оплата за товар, замовлення №${o.id}»<br>${o.full?"Полная оплата":"Предоплата"}, всего заказ на ${money(o.t)}${o.full?"":", остаток "+money(o.t-o.pre)+" на почте"}<br>Телефон: ${esc(o.phone)}${o.email?"<br>Почта: "+esc(o.email):""}<br>${o.intl?"Страна: "+esc(o.ship.co)+", "+esc(o.ship.c)+", "+esc(o.ship.a):"Новая почта: "+esc(o.ship.c)+", "+esc(o.ship.b)}<br>${o.l.map(x=>esc(x.n)+(x.z?" ("+esc(x.z)+")":"")+" × "+x.q).join("<br>")}</div>
       <div class="row" style="margin-top:8px;justify-content:flex-start"><button class="btn sm2" data-a="okpay" data-id="${o.id}">Оплата пришла — подтвердить</button><button class="btn ghost sm2" data-a="nopay" data-id="${o.id}">Не пришла — отклонить</button></div></div>`).join(""):`<p class="cat">Новых заявок нет. Когда клиент нажмёт «Я оплатил(а)», заказ появится здесь.</p>`}</div>`}
   else if(admTab==="products"){
